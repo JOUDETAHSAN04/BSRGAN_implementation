@@ -1,9 +1,10 @@
 import cv2
 import numpy as np
 import random
-from scipy import ndimage
-import imgaug.augmenters as ia
-from scipy.interpolate import interp2d
+# from scipy import ndimage
+from scipy.ndimage import convolve
+#import imgaug.augmenters as ia
+from scipy.interpolate import RectBivariateSpline
 from unprocess import unprocess, random_noise_levels, add_noise
 from process import process
 import tensorflow as tf
@@ -169,7 +170,8 @@ def get_blur(img, degrade_dict):
     # kernel = kernel*255/np.max(kernel)
     # kernel = kernel.astype(np.uint8).reshape((k_size, k_size, 1))
     # cv2.imwrite("test.png", kernel)
-    img = ndimage.filters.convolve(img, np.expand_dims(kernel, axis=2), mode='reflect')
+    # img = ndimage.filters.convolve(img, np.expand_dims(kernel, axis=2), mode='reflect')
+    img = convolve(img, np.expand_dims(kernel, axis=2), mode='reflect')
 
     return img
 
@@ -195,15 +197,25 @@ def get_noise(img, degrade_dict):
     return img
 
 
+# def get_jpeg(img, degrade_dict):
+#     qf = degrade_dict["qf"]
+#     trans = ia.JpegCompression(compression=qf)
+#     degrade_function = lambda x: trans.augment_image(x)
+#     img = degrade_function(img.astype(np.uint8))
+#     return img
 def get_jpeg(img, degrade_dict):
     qf = degrade_dict["qf"]
-    trans = ia.JpegCompression(compression=qf)
-    degrade_function = lambda x: trans.augment_image(x)
-    img = degrade_function(img.astype(np.uint8))
+    # Use OpenCV to encode and decode the image to simulate JPEG artifacts
+    encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), qf]
+    _, encimg = cv2.imencode('.jpg', img, encode_param)
+    img = cv2.imdecode(encimg, 1)
     return img
-
-
+    
 def get_camera(img, degrade_dict):
+    # FIX: Ensure image dimensions are even numbers before mosaicing
+    h, w = img.shape[:2]
+    img = img[: h - (h % 2), : w - (w % 2), :]
+    
     img = tf.convert_to_tensor(img, dtype=tf.float32) / 255.
     deg_img, features = unprocess(img)
 
@@ -214,15 +226,36 @@ def get_camera(img, degrade_dict):
     features['red_gain'] = tf.expand_dims(features['red_gain'], axis=0)
     features['blue_gain'] = tf.expand_dims(features['blue_gain'], axis=0)
     features['cam2rgb'] = tf.expand_dims(features['cam2rgb'], axis=0)
-    # print(features['red_gain'], features['blue_gain'], features['cam2rgb'])
+    
     deg_img = process(deg_img, features['red_gain'], features['blue_gain'], features['cam2rgb'])
-    # print(deg_img.shape)
+    
     deg_img = tf.squeeze(deg_img)
     deg_img = tf.saturate_cast(deg_img * 255 + 0.5, tf.uint8)
-    # print(deg_img.shape, type(deg_img))
+    
     deg_img = np.array(deg_img).astype(np.uint8)
-    # img = cv2.cvtColor(deg_img, cv2.COLOR_BGR2RGB)
     return deg_img
+
+# def get_camera(img, degrade_dict):
+#     img = tf.convert_to_tensor(img, dtype=tf.float32) / 255.
+#     deg_img, features = unprocess(img)
+
+#     shot_noise, read_noise = random_noise_levels()
+#     deg_img = add_noise(deg_img, shot_noise, read_noise)
+
+#     deg_img = tf.expand_dims(deg_img, 0)
+#     features['red_gain'] = tf.expand_dims(features['red_gain'], axis=0)
+#     features['blue_gain'] = tf.expand_dims(features['blue_gain'], axis=0)
+#     features['cam2rgb'] = tf.expand_dims(features['cam2rgb'], axis=0)
+#     # print(features['red_gain'], features['blue_gain'], features['cam2rgb'])
+#     deg_img = process(deg_img, features['red_gain'], features['blue_gain'], features['cam2rgb'])
+#     # print(deg_img.shape)
+#     deg_img = tf.squeeze(deg_img)
+#     deg_img = tf.saturate_cast(deg_img * 255 + 0.5, tf.uint8)
+#     # print(deg_img.shape, type(deg_img))
+#     deg_img = np.array(deg_img).astype(np.uint8)
+#     # img = cv2.cvtColor(deg_img, cv2.COLOR_BGR2RGB)
+#     return deg_img
+
 
 
 def get_restore(img, h, w, degrade_dict):
@@ -236,6 +269,14 @@ def get_restore(img, h, w, degrade_dict):
 
 def get_kernel_pixel(x, y, sigma_x, sigma_y):
     return 1/(2*np.pi*sigma_x*sigma_y)*np.exp(-((x*x/(2*sigma_x*sigma_x))+(y*y/(2*sigma_y*sigma_y))))
+
+
+def _interp2d_replacement(x, y, z, xnew, ynew, kind='linear'):
+    """Drop-in replacement for the removed scipy.interpolate.interp2d,
+    following scipy's own migration guide (bug-for-bug compatible)."""
+    k = {'linear': 1, 'cubic': 3, 'quintic': 5}[kind]
+    interp = RectBivariateSpline(x, y, z.T, kx=k, ky=k, s=0)
+    return interp(xnew, ynew).T
 
 
 def shift_pixel(x, sf, upper_left=True):
@@ -259,10 +300,10 @@ def shift_pixel(x, sf, upper_left=True):
     y1 = np.clip(y1, 0, h-1)
 
     if x.ndim == 2:
-        x = interp2d(xv, yv, x)(x1, y1)
+        x = _interp2d_replacement(xv, yv, x, x1, y1)
     if x.ndim == 3:
         for i in range(x.shape[-1]):
-            x[:, :, i] = interp2d(xv, yv, x[:, :, i])(x1, y1)
+            x[:, :, i] = _interp2d_replacement(xv, yv, x[:, :, i], x1, y1)
 
     return x
 
@@ -302,7 +343,7 @@ if __name__ == "__main__":
         "sf": 2,
         "need_shift": False
     }
-    img = cv2.imread("./tiny_test/65024.png")
+    img = cv2.imread("/kaggle/input/datasets/jaudetahsanb/imagefile/images.jpeg")
     # h, w, c = img.shape
     # blur_img = get_blur(img, test_blur)
     # down_img = get_down(img, test_down)
