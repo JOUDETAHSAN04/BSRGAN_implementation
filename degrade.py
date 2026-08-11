@@ -5,9 +5,9 @@ import random
 from scipy.ndimage import convolve
 #import imgaug.augmenters as ia
 from scipy.interpolate import RectBivariateSpline
-from unprocess import unprocess, random_noise_levels, add_noise
-from process import process
-import tensorflow as tf
+# from unprocess import ...  # disabled with camera op
+# # from process import process  # disabled  # disabled
+# # import tensorflow as tf  # disabled: numpy 2.x env  # disabled: numpy 2.x env
 import glob
 import os
 
